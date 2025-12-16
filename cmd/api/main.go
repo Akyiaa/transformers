@@ -11,6 +11,11 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
     "github.com/gin-contrib/otelgin"
+
+    "database/sql"
+    "github.com/jmoiron/sqlx"
+    "go.opentelemetry.io/contrib/instrumentation/database/sql/otelsql"
+
 )
 
 type Character struct {
@@ -30,8 +35,30 @@ var (
 )
 
 func main() {
-    r := gin.Default()
+    // Telemetry setup
+	ctx := context.Background()
+	shutdown, err := telemetry.Init(ctx)
+	if err != nil {
+		log.Fatalf("failed to initialize telemetry: %v", err)
+	}
+	defer func() {
+		if err := shutdown(ctx); err != nil {
+			log.Fatalf("failed to shutdown observability: %v", err)
+		}
+	}()
 
+    // Otel setup
+    r := gin.New()
+    r.Use(gin.Recovery())
+    r.Use(otelgin.Middleware("transformers-api"))
+
+
+    // DB setup
+	db = initDB()
+	defer db.Close()
+
+
+    // API routes
 	// Health & readiness
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -99,12 +126,19 @@ func main() {
 }
 
 func initDB() *sqlx.DB {
+    driverName, err := otelsql.Register("pgx",
+        otelsql.WithAttributes(), // add semantic attrs if you want
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
 	dsn := os.Getenv("DB_DSN")
 	if dsn == "" {
 		dsn = "postgres://transformers:transformers@localhost:5432/transformers?sslmode=disable"
 	}
 
-	db := sqlx.MustConnect("pgx", dsn)
+	db := sqlx.MustConnect(driverName, dsn)
 
 	schema := `
 	CREATE TABLE IF NOT EXISTS characters (
