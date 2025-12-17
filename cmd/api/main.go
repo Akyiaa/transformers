@@ -14,6 +14,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	otelsql "github.com/XSAM/otelsql"
+	"go.uber.org/zap"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Character struct {
@@ -30,9 +32,21 @@ var (
 		{ID: 2, Name: "Megatron", Faction: "Decepticon", AlternateMode: "Gun", HP: 100},
 	}
 	db *sqlx.DB
+	logger *zap.Logger
 )
 
+func initLogger() {
+	var err error
+	logger, err = zap.NewProduction()
+	if err != nil {
+		log.Fatalf("failed to initialize logger: %v", err)
+	}
+}
+
 func main() {
+	initLogger()
+	defer logger.Sync()
+
 	// Telemetry setup
 	ctx := context.Background()
 	shutdown, err := telemetry.Init(ctx)
@@ -68,23 +82,41 @@ func main() {
 
 	// GET all characters
 	r.GET("/characters", func(c *gin.Context) {
+		span := trace.SpanFromContext(c.Request.Context())
+        traceID := span.SpanContext().TraceID().String()
+
 		var chars []Character
 		if err := db.Select(&chars, `
             SELECT id, name, faction, alternate_mode, hp
             FROM characters
             ORDER BY id
         `); err != nil {
+			logger.Error("failed to fetch characters",
+                zap.String("trace_id", traceID),
+                zap.Error(err),
+			)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
+		logger.Info("characters fetched successfully",
+            zap.String("trace_id", traceID),
+            zap.Int("count", len(chars)),
+        )
 		c.JSON(http.StatusOK, chars)
 	})
 
 	// POST create character
 	r.POST("/characters", func(c *gin.Context) {
+		span := trace.SpanFromContext(c.Request.Context())
+        traceID := span.SpanContext().TraceID().String()
+
 		var input Character
 		if err := c.ShouldBindJSON(&input); err != nil {
+			logger.Warn("invalid character input",
+                zap.String("trace_id", traceID),
+                zap.Error(err),
+            )
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -102,24 +134,99 @@ func main() {
 			input.AlternateMode,
 			input.HP,
 		).Scan(&input.ID); err != nil {
+			logger.Error("failed to create character",
+                zap.String("trace_id", traceID),
+                zap.String("name", input.Name),
+                zap.Error(err),
+            )
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
+		logger.Info("character created successfully",
+            zap.String("trace_id", traceID),
+            zap.Int64("id", input.ID),
+            zap.String("name", input.Name),
+        )
 		c.JSON(http.StatusCreated, input)
 	})
 
-	// PUT update (placeholder)
+	// PUT update character
 	r.PUT("/characters/:id", func(c *gin.Context) {
-		c.JSON(http.StatusNotImplemented, gin.H{
-			"message": "to be implemented with DB",
-		})
+		span := trace.SpanFromContext(c.Request.Context())
+		traceID := span.SpanContext().TraceID().String()
+
+		id := c.Param("id")
+
+		var input Character
+		if err := c.ShouldBindJSON(&input); err != nil {
+			logger.Warn("invalid character update input",
+				zap.String("trace_id", traceID),
+				zap.String("id", id),
+				zap.Error(err),
+			)
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+
+		query := `
+			UPDATE characters 
+			SET name = $1, faction = $2, alternate_mode = $3, hp = $4
+			WHERE id = $5
+		`
+
+		result, err := db.Exec(
+			query,
+			input.Name,
+			input.Faction,
+			input.AlternateMode,
+			input.HP,
+			id,
+		)
+		if err != nil {
+			logger.Error("failed to update character",
+				zap.String("trace_id", traceID),
+				zap.String("id", id),
+				zap.Error(err),
+			)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			logger.Error("failed to get rows affected",
+				zap.String("trace_id", traceID),
+				zap.String("id", id),
+				zap.Error(err),
+			)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+
+		if rowsAffected == 0 {
+			logger.Warn("character not found for update",
+				zap.String("trace_id", traceID),
+				zap.String("id", id),
+			)
+			c.JSON(http.StatusNotFound, gin.H{"error": "character not found"})
+			return
+		}
+
+		logger.Info("character updated successfully",
+			zap.String("trace_id", traceID),
+			zap.String("id", id),
+			zap.String("name", input.Name),
+		)
+		
+		input.ID = int64(0) // Parse id if needed, or fetch from DB
+		c.JSON(http.StatusOK, input)
 	})
 
-	log.Println("Listening on :8080")
-	if err := r.Run(":8080"); err != nil {
-		log.Fatal(err)
-	}
+	logger.Info("server starting", zap.String("port", "8080"))
+    if err := r.Run(":8080"); err != nil {
+        logger.Fatal("server error", zap.Error(err))
+    }
 
 }
 
