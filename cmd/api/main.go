@@ -6,16 +6,14 @@ import (
 	"net/http"
 	"os"
 
+	metrics "github.com/akyiaa/telemetry-playground/internal/observabilitiy"
 	telemetry "github.com/akyiaa/telemetry-playground/internal/observabilitiy"
 	"github.com/gin-gonic/gin"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
-    "github.com/gin-contrib/otelgin"
-
-    "database/sql"
-    "github.com/jmoiron/sqlx"
-    "go.opentelemetry.io/contrib/instrumentation/database/sql/otelsql"
-
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
+	otelsql "github.com/XSAM/otelsql"
 )
 
 type Character struct {
@@ -35,7 +33,7 @@ var (
 )
 
 func main() {
-    // Telemetry setup
+	// Telemetry setup
 	ctx := context.Background()
 	shutdown, err := telemetry.Init(ctx)
 	if err != nil {
@@ -47,18 +45,16 @@ func main() {
 		}
 	}()
 
-    // Otel setup
-    r := gin.New()
-    r.Use(gin.Recovery())
-    r.Use(otelgin.Middleware("transformers-api"))
+	// Otel setup
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(otelgin.Middleware("transformers-api"), metrics.PromMiddleware())
 
-
-    // DB setup
+	// DB setup
 	db = initDB()
 	defer db.Close()
 
-
-    // API routes
+	// API routes
 	// Health & readiness
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -67,21 +63,23 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 
+	// Prometheus metrics endpoint
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+
 	// GET all characters
 	r.GET("/characters", func(c *gin.Context) {
-        var chars []Character
-        if err := db.Select(&chars, `
+		var chars []Character
+		if err := db.Select(&chars, `
             SELECT id, name, faction, alternate_mode, hp
             FROM characters
             ORDER BY id
         `); err != nil {
-            c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-            return
-        }
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
 
-        c.JSON(http.StatusOK, chars)
-    })
-
+		c.JSON(http.StatusOK, chars)
+	})
 
 	// POST create character
 	r.POST("/characters", func(c *gin.Context) {
@@ -126,12 +124,12 @@ func main() {
 }
 
 func initDB() *sqlx.DB {
-    driverName, err := otelsql.Register("pgx",
-        otelsql.WithAttributes(), // add semantic attrs if you want
-    )
-    if err != nil {
-        log.Fatal(err)
-    }
+	driverName, err := otelsql.Register("pgx",
+		otelsql.WithAttributes(),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	dsn := os.Getenv("DB_DSN")
 	if dsn == "" {
