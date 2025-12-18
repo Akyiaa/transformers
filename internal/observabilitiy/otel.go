@@ -22,7 +22,7 @@ func Init(ctx context.Context) (func(context.Context) error, error) {
 	endpoint = strings.TrimPrefix(endpoint, "http://")
 	if endpoint == "" {
 		// Docker-friendly default
-		endpoint = "otel-collector:4317"
+		endpoint = "localhost:4317"
 	}
 
 	serviceName := os.Getenv("OTEL_SERVICE_NAME")
