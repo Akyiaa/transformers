@@ -1,0 +1,20 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ['alertname', 'cluster', 'service']
+  group_wait: 10s
+  group_interval: 10s
+  repeat_interval: 12h
+  receiver: 'default'
+
+receivers:
+  - name: 'default'
+    # Add webhook, email, slack config here
+    email_configs:
+      - to: 'fiona.a.ampofo@gmail.com'
+    # For learning, log alerts only
+    webhook_configs:
+      - url: "http://example.com" # dummy
+
+        

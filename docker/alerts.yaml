@@ -1,0 +1,82 @@
+groups:
+  - name: transformers_api_alerts
+    interval: 30s
+    rules:
+      # Cause-based alerts (what's actually broken)
+      
+      - alert: HighErrorRate
+        expr: |
+          rate(http_requests_total{status=~"5.."}[5m]) 
+          / 
+          rate(http_requests_total[5m]) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          component: api
+        annotations:
+          summary: "High error rate detected"
+          description: "{{ $value | humanizePercentage }} of requests are failing (>5%)"
+
+      - alert: DatabaseConnectionFailure
+        expr: |
+          rate(db_errors_total{error_type="connection"}[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: database
+        annotations:
+          summary: "Database connection failures"
+          description: "Application cannot connect to database"
+
+      - alert: SlowDatabaseQueries
+        expr: |
+          histogram_quantile(0.95, 
+            rate(db_query_duration_seconds_bucket[5m])
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+          component: database
+        annotations:
+          summary: "Slow database queries detected"
+          description: "95th percentile query time is {{ $value }}s (>1s)"
+
+      - alert: HighMemoryUsage
+        expr: |
+          process_resident_memory_bytes / 1024 / 1024 > 500
+        for: 5m
+        labels:
+          severity: warning
+          component: api
+        annotations:
+          summary: "High memory usage"
+          description: "Application using {{ $value }}MB of memory (>500MB)"
+
+      # Symptom-based alerts (for context)
+      
+      - alert: HighRequestLatency
+        expr: |
+          histogram_quantile(0.95,
+            rate(http_request_duration_seconds_bucket[5m])
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+          component: api
+          type: symptom
+        annotations:
+          summary: "High request latency (symptom)"
+          description: "95th percentile latency is {{ $value }}s"
+          runbook: "Check HighErrorRate, SlowDatabaseQueries, or HighMemoryUsage alerts"
+
+      - alert: LowThroughput
+        expr: |
+          rate(http_requests_total[5m]) < 1
+        for: 10m
+        labels:
+          severity: info
+          component: api
+          type: symptom
+        annotations:
+          summary: "Low request throughput (symptom)"
+          description: "Only {{ $value }} requests/sec"
