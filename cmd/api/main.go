@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 
+	otelsql "github.com/XSAM/otelsql"
 	metrics "github.com/akyiaa/telemetry-playground/internal/observabilitiy"
 	telemetry "github.com/akyiaa/telemetry-playground/internal/observabilitiy"
 	"github.com/gin-gonic/gin"
@@ -13,9 +14,8 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
-	otelsql "github.com/XSAM/otelsql"
-	"go.uber.org/zap"
 	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 )
 
 type Character struct {
@@ -31,10 +31,11 @@ var (
 		{ID: 1, Name: "Optimus Prime", Faction: "Autobot", AlternateMode: "Truck", HP: 100},
 		{ID: 2, Name: "Megatron", Faction: "Decepticon", AlternateMode: "Gun", HP: 100},
 	}
-	db *sqlx.DB
+	db     *sqlx.DB
 	logger *zap.Logger
 )
 
+// Production-grade logger that outputs JSON-formatted logs with timestamps and log levels.
 func initLogger() {
 	var err error
 	logger, err = zap.NewProduction()
@@ -48,6 +49,13 @@ func main() {
 	defer logger.Sync()
 
 	// Telemetry setup
+	// Connects to OTEL Collector at localhost:4317
+	// Starts trace exporter (sends spans to Jaeger)
+	// Enables auto-instrumented HTTP tracing via otelgin.
+	// Enables DB query tracing via otelsql.
+	// Exposes metrics via the global meter; Prometheus scrapes /metrics.
+	// Correlates logs and traces using the same trace_id extracted from request context.
+	// Returns a shutdown function to gracefully close connections
 	ctx := context.Background()
 	shutdown, err := telemetry.Init(ctx)
 	if err != nil {
@@ -59,9 +67,11 @@ func main() {
 		}
 	}()
 
-	// Otel setup
+	// HTTP Gin Router setup
 	r := gin.New()
 	r.Use(gin.Recovery())
+	// Midleware automatically creates spans for incoming requests with tracing metadata
+	// Prometheus middleware to track HTTP request metrics by incrementing counters
 	r.Use(otelgin.Middleware("transformers-api"), metrics.PromMiddleware())
 
 	// DB setup
@@ -77,13 +87,15 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 
-	// Prometheus metrics endpoint
+	// Prometheus scrapes metrics from this endpoint
 	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	// GET all characters
-	r.GET("/characters", func(c *gin.Context) {
+	r.GET("/get-characters", func(c *gin.Context) {
+		// Trace ID extraction: Gets the current span from the
+		// request context (created by otelgin middleware)
 		span := trace.SpanFromContext(c.Request.Context())
-        traceID := span.SpanContext().TraceID().String()
+		traceID := span.SpanContext().TraceID().String()
 
 		var chars []Character
 		if err := db.Select(&chars, `
@@ -92,31 +104,32 @@ func main() {
             ORDER BY id
         `); err != nil {
 			logger.Error("failed to fetch characters",
-                zap.String("trace_id", traceID),
-                zap.Error(err),
+				zap.String("trace_id", traceID),
+				zap.Error(err),
 			)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
 		logger.Info("characters fetched successfully",
-            zap.String("trace_id", traceID),
-            zap.Int("count", len(chars)),
-        )
+			zap.String("trace_id", traceID),
+			zap.Int("count", len(chars)),
+		)
 		c.JSON(http.StatusOK, chars)
 	})
 
 	// POST create character
-	r.POST("/characters", func(c *gin.Context) {
+	r.POST("/create-character", func(c *gin.Context) {
 		span := trace.SpanFromContext(c.Request.Context())
-        traceID := span.SpanContext().TraceID().String()
+		traceID := span.SpanContext().TraceID().String()
 
 		var input Character
+		input = characters[0]
 		if err := c.ShouldBindJSON(&input); err != nil {
 			logger.Warn("invalid character input",
-                zap.String("trace_id", traceID),
-                zap.Error(err),
-            )
+				zap.String("trace_id", traceID),
+				zap.Error(err),
+			)
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -135,30 +148,31 @@ func main() {
 			input.HP,
 		).Scan(&input.ID); err != nil {
 			logger.Error("failed to create character",
-                zap.String("trace_id", traceID),
-                zap.String("name", input.Name),
-                zap.Error(err),
-            )
+				zap.String("trace_id", traceID),
+				zap.String("name", input.Name),
+				zap.Error(err),
+			)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 
 		logger.Info("character created successfully",
-            zap.String("trace_id", traceID),
-            zap.Int64("id", input.ID),
-            zap.String("name", input.Name),
-        )
+			zap.String("trace_id", traceID),
+			zap.Int64("id", input.ID),
+			zap.String("name", input.Name),
+		)
 		c.JSON(http.StatusCreated, input)
 	})
 
 	// PUT update character
-	r.PUT("/characters/:id", func(c *gin.Context) {
+	r.PUT("/update-character/:id", func(c *gin.Context) {
 		span := trace.SpanFromContext(c.Request.Context())
 		traceID := span.SpanContext().TraceID().String()
 
+		// id retrieves the value of the "id" parameter from the URL path.
 		id := c.Param("id")
-
 		var input Character
+
 		if err := c.ShouldBindJSON(&input); err != nil {
 			logger.Warn("invalid character update input",
 				zap.String("trace_id", traceID),
@@ -218,31 +232,39 @@ func main() {
 			zap.String("id", id),
 			zap.String("name", input.Name),
 		)
-		
+
 		input.ID = int64(0) // Parse id if needed, or fetch from DB
 		c.JSON(http.StatusOK, input)
 	})
 
+	// Server start lines
 	logger.Info("server starting", zap.String("port", "8080"))
-    if err := r.Run(":8080"); err != nil {
-        logger.Fatal("server error", zap.Error(err))
-    }
+	if err := r.Run(":8080"); err != nil {
+		logger.Fatal("server error", zap.Error(err))
+	}
 
 }
 
 func initDB() *sqlx.DB {
-	driverName, err := otelsql.Register("pgx",
+	// This is the OTeL SQL Wrapper.
+	// Registers a custom driver that wraps the PostgreSQL driver.
+	// Every SQL query now automatically:
+	// Creates a span with query information
+	// Sends it to Jaeger
+	driverName, err := otelsql.Register(
+		"pgx",
 		otelsql.WithAttributes(),
 	)
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	// Establishes connection between Go app and Postgres DB
+	// Uses the OTeL-instrumented driver
 	dsn := os.Getenv("DB_DSN")
 	if dsn == "" {
 		dsn = "postgres://transformers:transformers@localhost:5432/transformers?sslmode=disable"
 	}
-
 	db := sqlx.MustConnect(driverName, dsn)
 
 	schema := `
@@ -257,3 +279,13 @@ func initDB() *sqlx.DB {
 
 	return db
 }
+
+// When you call say GET /get-characters
+// The following happens:
+// Gin middleware (otelgin) intercepts → creates OpenTelemetry span
+// Route handler extracts trace_id from span
+// Database query is wrapped by otelsql → creates child span for SQL
+// Structured logs include trace_id → correlates with traces
+// Response is sent
+// Prometheus middleware increments counter with labels (path, method, status)
+// All events (traces, metrics, logs) have the same trace_id, allowing you to correlate them in Jaeger/Prometheus/Loki!
