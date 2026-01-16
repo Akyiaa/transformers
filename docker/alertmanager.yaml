@@ -1,20 +1,23 @@
-global:
-  resolve_timeout: 5m
+global: # general settings for Alertmanager
+  resolve_timeout: 5m # time to wait before resolving an alert
+  smtp_smarthost: 'smtp.gmail.com:587'  # Gmail SMTP server
+  smtp_auth_username: 'fiona.a.ampofo@gmail.com'  # Gmail address
+  smtp_auth_password: 'your-app-password'  # Gmail app-specific password (NOT your regular password)
+  smtp_from: 'alerts@transformers-api.local'  # "From" address in emails
+  smtp_require_tls: true  # Require TLS for security
 
-route:
-  group_by: ['alertname', 'cluster', 'service']
-  group_wait: 10s
-  group_interval: 10s
-  repeat_interval: 12h
-  receiver: 'default'
+route: # main routing tree
+  group_by: ['alertname', 'cluster', 'service'] # group alerts by these labels
+  group_wait: 10s # wait before sending first notification
+  group_interval: 10s # wait before sending a new notification about new alerts
+  repeat_interval: 12h # resend notifications every 12 hours if alert is still firing
+  receiver: 'default' # default receiver for alerts
 
-receivers:
+receivers: 
   - name: 'default'
     # Add webhook, email, slack config here
     email_configs:
       - to: 'fiona.a.ampofo@gmail.com'
-    # For learning, log alerts only
-    webhook_configs:
-      - url: "http://example.com" # dummy
 
         
+# receive alerts from Prometheus and handle routing

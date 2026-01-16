@@ -87,6 +87,11 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 
+	// Test 500 error endpoint
+	r.GET("/test-500", func(c *gin.Context) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "intentional 500 for testing"})
+	})
+	
 	// Prometheus scrapes metrics from this endpoint
 	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 

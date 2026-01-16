@@ -29,7 +29,7 @@ scrape_configs:
       - targets: ['otel-collector:8888', 'otel-collector:8889']
     scrape_interval: 10s
 
-  - job_name: 'otel-collector-metrics'
-    static_configs:
-      - targets: ['otel-collector:8889']  # App metrics via collector
-    scrape_interval: 10s
+  # - job_name: 'otel-collector-metrics'
+  #   static_configs:
+  #     - targets: ['otel-collector:8889']  # App metrics via collector
+  #   scrape_interval: 10s
